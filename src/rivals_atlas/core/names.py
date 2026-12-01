@@ -27,19 +27,26 @@ def map_names() -> list[str]:
     return sorted({v for v in _maps().values() if v})
 
 
+@lru_cache
 def _roles() -> dict[str, dict[str, str]]:
     return json.loads((SEED / "roles.json").read_text())
 
 
+@lru_cache
 def _seed(name: str) -> dict[str, str]:
     return json.loads((SEED / name).read_text())
 
 
 def _maps() -> dict[str, str]:
     """Seed names, overridden by the user's own <data dir>/maps.json."""
-    out = _seed("maps.json")
     f = config.data_dir() / "maps.json"
-    if f.exists():
+    return _merged_maps(f, f.stat().st_mtime_ns if f.exists() else 0)
+
+
+@lru_cache(maxsize=4)
+def _merged_maps(f: Path, stamp: int) -> dict[str, str]:
+    out = dict(_seed("maps.json"))
+    if stamp:
         out.update({k: v for k, v in json.loads(f.read_text()).items() if v})
     return out
 
