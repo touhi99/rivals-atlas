@@ -34,11 +34,6 @@ def map_(mid: int) -> dict[str, Any]:
     return {"id": mid, "name": full, "place": place, "mode": mode or None, "icon": names.map_icon(mid)}
 
 
-def career(con: sqlite3.Connection) -> dict[int, int]:
-    """Games per hero over the whole stored history (every mode and season, no filter): what mastery is based on."""
-    return queries.career_games(con)
-
-
 def stat(r: dict[str, Any]) -> dict[str, Any]:
     """The numbers every row carries. Rates and interval ends are fractions; kda is None without data."""
     return {
@@ -86,7 +81,7 @@ def heroes(con: sqlite3.Connection, f: Filter, meta_ctx: dict[str, Any]) -> dict
     """Every hero with the tracked player's numbers and, when the site's meta is fetched, everyone's win/pick/ban."""
     played = {h["hero_id"]: h for h in stats.heroes(con, f)}
     m, group = meta_ctx["meta"], meta_ctx["meta_group"]
-    life = career(con)
+    life = queries.career_games(con)
     rows = []
     for hid in sorted({int(k) for k in names._heroes()} | set(played)):
         if hid == 0:
@@ -154,6 +149,7 @@ def overview(con: sqlite3.Connection, f: Filter, d: dict[str, Any]) -> dict[str,
     ov = stats.overview(con)
     hs = d["heroes"]
     rm = d["rank_main"]
+    life = queries.career_games(con)
     by_season = [
         {
             "season": r["season"],
@@ -181,7 +177,7 @@ def overview(con: sqlite3.Connection, f: Filter, d: dict[str, Any]) -> dict[str,
         "total": stat({**d["tot"], "games": d["tot"]["games"], "kda": None}),
         "losses": d["tot"]["losses"],
         "top_heroes": [
-            {**hero(h["hero_id"]), "career": career(con).get(h["hero_id"], 0), "mine": stat(h)}
+            {**hero(h["hero_id"]), "career": life.get(h["hero_id"], 0), "mine": stat(h)}
             for h in hs
             if h["hero_id"] > 0
         ][:5],
@@ -259,7 +255,7 @@ def hero_detail(con: sqlite3.Connection, f: Filter, hero_id: int, meta_ctx: dict
     mg, ma = (meta.for_hero(m, hero_id, group), meta.for_hero(m, hero_id, "all")) if m else (None, None)
     return {
         "hero": hero(hero_id),
-        "career": career(con).get(hero_id, 0),
+        "career": queries.career_games(con).get(hero_id, 0),
         "mine": stat(mine) if mine else None,
         "meta_label": meta_ctx["meta_label"] if m else None,
         "meta": {"group": mg, "all": ma} if mg else None,
