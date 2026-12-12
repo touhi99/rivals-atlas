@@ -15,7 +15,7 @@ from typing import Any
 from haystack.components.agents import Agent
 from haystack.tools import AgentTool, Tool, create_tool_from_function
 
-from rivals_atlas.agents import evidence, tools
+from rivals_atlas.agents import evidence, teammates, tools
 from rivals_atlas.agents import observations as obs
 from rivals_atlas.agents.hooks import HOOKS, STATE_SCHEMA
 from rivals_atlas.agents.toolset import RivalsToolset
@@ -310,6 +310,8 @@ def ask(
     from haystack.dataclasses import ChatMessage
 
     ledger = ledger or Ledger()
+    if not insights:
+        question = teammates.resolve(db.connect_readonly(db_path), question)
     out = coordinator(chat_generators, db_path, ledger, meta, insights).run(
         messages=[ChatMessage.from_user(question)], hook_context={"ledger": ledger, "question": question}
     )
@@ -328,6 +330,7 @@ def ask_specialist(
     from haystack.dataclasses import ChatMessage
 
     ledger = ledger or Ledger()
+    question = teammates.resolve(db.connect_readonly(db_path), question)
     out = specialist(name, chat_generator, db_path, ledger, meta).run(
         messages=[ChatMessage.from_user(question)], hook_context={"ledger": ledger, "question": question}
     )

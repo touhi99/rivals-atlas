@@ -445,6 +445,8 @@ GLOSSARY = """Meaning of the data:
 - Each match has 12 Line nodes (one per player) via HAS_LINE. The tracked player's line has is_self = true.
   Line.camp is 0 or 1 (the side); two lines are teammates when camp is equal, opponents when camp differs.
   Line.result is that player's own result. Every line points to the hero used (USED), at the end of the match.
+- Line.player is a hashed player id. "teammate 11789820" in a question means a Line where
+  l.player STARTS WITH '11789820' and l.camp = me.camp (same side as the tracked player's line).
 - Hero.name is the English name ('Loki', 'Black Panther'); Hero.role 1 Vanguard, 2 Duelist, 3 Strategist.
 - Match.comp / Match.enemy_comp: role mix of the tracked player's side / the other side as 'V-D-S' counts, '2-2-2' = two Vanguard,
   two Duelist, two Strategist. Match.comp = '' when unknown.
