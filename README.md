@@ -50,6 +50,9 @@ cd rivals-atlas
 uv run rivals-atlas serve          # http://127.0.0.1:8000
 ```
 
+`uv run rivals-atlas mcp` serves the tracked player's rank, form, heroes and maps read-only over MCP on stdio
+(tools `overview`, `recent_matches`, `heroes`, `maps`). Start it from the repository folder, as `serve` is.
+
 `--open` opens the browser when the dashboard is ready. If port 8000 is taken, the next free port is used and printed.
 
 ## Fetching data
