@@ -57,6 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument(
         "--agent", choices=["coordinator", "coach", "tilt_guard", "cartographer"], default="coordinator"
     )
+    sub.add_parser("mcp", help="read-only MCP server on stdio for agents")
     sv = sub.add_parser("serve", help="start the dashboard")
     sv.add_argument("--port", type=int, default=8000)
     sv.add_argument("--open", action="store_true", help="open the dashboard in the browser once it is ready")
@@ -196,6 +197,13 @@ def _open_when_ready(port: int) -> None:
         time.sleep(0.1)
 
 
+def cmd_mcp(a: argparse.Namespace, base: Path) -> int:
+    from rivals_atlas import mcp_server
+
+    mcp_server.main()
+    return 0
+
+
 def cmd_serve(a: argparse.Namespace, base: Path) -> int:
     port = a.port
     if _port_open(port):
@@ -230,6 +238,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace, Path], int]] = {
     "ask": cmd_ask,
     "insights": cmd_insights,
     "serve": cmd_serve,
+    "mcp": cmd_mcp,
 }
 
 
