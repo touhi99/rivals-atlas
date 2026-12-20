@@ -1,4 +1,4 @@
-"""Read-only MCP server on stdio: the tracked player's own results for agents. Teammates and opponents stay out."""
+"""Read-only MCP server on stdio for Rivals Atlas match history, stats, patterns, insights, bans, matchups, and squad."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from rivals_atlas.analysis import insights as analysis_insights
+from rivals_atlas.analysis import patterns as analysis_patterns
 from rivals_atlas.analysis import stats
 from rivals_atlas.core import config, db, names
 from rivals_atlas.core.filters import Filter
@@ -16,16 +18,18 @@ from rivals_atlas.core.filters import Filter
 MODES = {"ranked": 2, "quick": 1, "all": 0}
 LEGACY_VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
 MODERN_VERSION = "2026-07-28"
-INFO = {"name": "rivals-atlas", "version": "0.1.0"}
+INFO = {"name": "rivals-atlas", "version": "0.2.0"}
 MODE_ARG = {"type": "string", "enum": list(MODES), "description": "ranked (default), quick or all"}
+SEASON_ARG = {"type": "integer", "description": "Optional season number (e.g. 23); omit for all seasons"}
 
 
 def _con() -> sqlite3.Connection:
     return db.connect_readonly(config.db_path())
 
 
-def _filter(mode: str) -> Filter:
-    return Filter(mode=MODES.get(mode, 2))
+def _filter(mode: str = "ranked", season: int | None = None) -> Filter:
+    s = int(season) if season is not None else None
+    return Filter(mode=MODES.get(mode, 2), season_from=s, season_to=s)
 
 
 def _pct(row: dict[str, Any]) -> str:
@@ -41,24 +45,25 @@ def _own_rows(con: sqlite3.Connection, f: Filter, limit: int) -> list[sqlite3.Ro
     cond, args = f.cond()
     return con.execute(
         "SELECT m.played_at, m.mode_id, m.season, m.map_id, m.duration, p.hero_id, p.result, p.k, p.d, p.a, "
-        "p.add_score, p.new_level, (m.mvp_id = p.player_id) mvp, (m.svp_id = p.player_id) svp "
+        "p.damage, p.heal, p.taken, p.hit_rate, p.add_score, p.new_level, "
+        "(m.mvp_id = p.player_id) mvp, (m.svp_id = p.player_id) svp "
         f"FROM match_players p JOIN matches m USING(match_uid) WHERE p.is_self=1 AND {cond} "
         "ORDER BY m.played_at DESC LIMIT ?",
         [*args, limit],
     ).fetchall()
 
 
-def overview(mode: str = "ranked") -> str:
-    """Current rank, overall win rate, the last ten results and the most played heroes. mode: ranked, quick or all."""
-    f = _filter(mode)
+def overview(mode: str = "ranked", season: int | None = None) -> str:
+    """Current rank, overall win rate, recent form, role mix, and most played heroes."""
+    f = _filter(mode, season)
     with _con() as con:
-        heroes = stats.heroes(con, f)
-        wins = sum(h["wins"] for h in heroes)
-        losses = sum(h["n"] - h["wins"] for h in heroes)
+        heroes_rows = stats.heroes(con, f)
+        wins = sum(h["wins"] for h in heroes_rows)
+        losses = sum(h["n"] - h["wins"] for h in heroes_rows)
         total = stats.rate(wins, losses)
         recent = _own_rows(con, f, 10)
         ranked = _own_rows(con, Filter(mode=2), 1)
-    lines = [f"Matches: {sum(h['games'] for h in heroes)}, win rate {_pct(total)}."]
+    lines = [f"Matches: {sum(h['games'] for h in heroes_rows)}, win rate {_pct(total)}."]
     if ranked and ranked[0]["new_level"]:
         lines.append(f"Rank after the last ranked match: {names.tier_name(ranked[0]['new_level'])}.")
     if recent:
@@ -68,60 +73,292 @@ def overview(mode: str = "ranked") -> str:
         lines.append(
             f"Last {len(recent)}, newest first: {form}. Last played {_when(recent[0]['played_at'])}."
         )
-    top = sorted(heroes, key=lambda h: h["games"], reverse=True)[:5]
+    by_role: dict[str, list[int]] = {}
+    for h in heroes_rows:
+        role = names.role_name(h["hero_id"]) or "Other"
+        bucket = by_role.setdefault(role, [0, 0, 0])
+        bucket[0] += h["games"]
+        bucket[1] += h["wins"]
+        bucket[2] += h["n"]
+    if by_role:
+        role_parts = [
+            f"{role} {g}g ({round(w / n * 100)}%)" if n else f"{role} {g}g"
+            for role, (g, w, n) in sorted(by_role.items(), key=lambda p: -p[1][0])
+        ]
+        lines.append("Roles: " + "; ".join(role_parts) + ".")
+    top = sorted(heroes_rows, key=lambda h: h["games"], reverse=True)[:6]
     lines.append("Most played: " + "; ".join(f"{names.hero_name(h['hero_id'])} {_pct(h)}" for h in top) + ".")
     return "\n".join(lines)
 
 
-def recent_matches(count: int = 10, mode: str = "ranked") -> str:
-    """The latest matches, newest first: time, hero, map, result, K/D/A and rank points. count: 1 to 30."""
+def recent_matches(
+    count: int = 10,
+    mode: str = "ranked",
+    season: int | None = None,
+    hero: str = "",
+) -> str:
+    """Latest matches, newest first: time, hero, map, result, K/D/A, damage/heal/blocked, and rank points."""
     with _con() as con:
-        rows = _own_rows(con, _filter(mode), max(1, min(count, 30)))
+        rows = _own_rows(con, _filter(mode, season), 200 if hero else max(1, min(count, 50)))
+    if hero:
+        needle = hero.lower()
+        rows = [r for r in rows if needle in names.hero_name(r["hero_id"]).lower()][: max(1, min(count, 50))]
     if not rows:
         return "No matches found."
     out = []
     for r in rows:
-        points = f", {r['add_score']:+.0f} points" if r["mode_id"] == 2 and r["add_score"] else ""
+        points = f", {r['add_score']:+.0f} pts" if r["mode_id"] == 2 and r["add_score"] else ""
         star = " MVP" if r["mvp"] else " SVP" if r["svp"] else ""
+        combat = []
+        if r["damage"]:
+            combat.append(f"{r['damage'] / 1000:.1f}k dmg")
+        if r["heal"]:
+            combat.append(f"{r['heal'] / 1000:.1f}k heal")
+        if r["taken"]:
+            combat.append(f"{r['taken'] / 1000:.1f}k blk")
+        extra = f" ({', '.join(combat)})" if combat else ""
         out.append(
             f"{_when(r['played_at'])}: {r['result']} as {names.hero_name(r['hero_id'])} on "
-            f"{names.map_name(r['map_id'])}, {r['k']}/{r['d']}/{r['a']}{points}{star}"
+            f"{names.map_name(r['map_id'])}, {r['k']}/{r['d']}/{r['a']}{extra}{points}{star}"
         )
     return "\n".join(out)
 
 
-def heroes(name: str = "", mode: str = "ranked") -> str:
-    """Win rate, games and KDA per hero, most played first. name: one hero to look up, or empty for the top ten."""
+def heroes(name: str = "", mode: str = "ranked", season: int | None = None) -> str:
+    """Win rate, games, role, KDA, and average damage/healing per hero, most played first."""
+    f = _filter(mode, season)
+    cond, args = f.cond()
     with _con() as con:
-        rows = stats.heroes(con, _filter(mode))
+        rows = stats.heroes(con, f)
+        avgs = {
+            r["hero_id"]: r
+            for r in con.execute(
+                f"SELECT p.hero_id, AVG(p.damage) dmg, AVG(p.heal) heal, AVG(p.taken) blk "
+                f"FROM match_players p JOIN matches m USING(match_uid) WHERE p.is_self=1 AND {cond} "
+                "GROUP BY p.hero_id",
+                args,
+            ).fetchall()
+        }
     rows.sort(key=lambda h: h["games"], reverse=True)
     if name:
         rows = [h for h in rows if name.lower() in names.hero_name(h["hero_id"]).lower()]
         if not rows:
             return f"No matches on a hero called {name}."
+    out = []
+    for h in rows[:25]:
+        role = names.role_name(h["hero_id"])
+        role_tag = f" [{role}]" if role else ""
+        kda = f", KDA {h['kda']:.1f}" if h["kda"] is not None else ""
+        avg = avgs.get(h["hero_id"])
+        combat = []
+        if avg and avg["dmg"]:
+            combat.append(f"{avg['dmg'] / 1000:.1f}k dmg")
+        if avg and avg["heal"] and avg["heal"] >= 1000:
+            combat.append(f"{avg['heal'] / 1000:.1f}k heal")
+        if avg and avg["blk"] and avg["blk"] >= 4000:
+            combat.append(f"{avg['blk'] / 1000:.1f}k blk")
+        extra = f" | {', '.join(combat)}" if combat else ""
+        out.append(f"{names.hero_name(h['hero_id'])}{role_tag}: {h['games']} games, {_pct(h)}{kda}{extra}")
+    return "\n".join(out)
+
+
+def maps(mode: str = "ranked", season: int | None = None) -> str:
+    """Win rate and games per map, most played first."""
+    with _con() as con:
+        rows = stats.maps(con, _filter(mode, season))
+    rows.sort(key=lambda m: m["games"], reverse=True)
+    return "\n".join(f"{names.map_name(m['map_id'])}: {m['games']} games, {_pct(m)}" for m in rows[:25])
+
+
+def insights(mode: str = "ranked", season: int | None = None, limit: int = 12) -> str:
+    """Statistically significant win-rate findings: strongest/weakest heroes, maps, enemies, and allies."""
+    with _con() as con:
+        data = analysis_insights.compute(con, _filter(mode, season), limit=max(1, min(limit, 25)))
+    findings = data.get("findings") or []
+    if not findings:
+        return "No statistically significant insights found for this filter."
+    base = data.get("base")
+    header = f"Baseline win rate: {base * 100:.0f}% over {data.get('total', 0)} decided games." if base is not None else ""
+    lines = [header] if header else []
+    for fnd in findings:
+        direction = "+" if fnd.get("direction") == "up" else "-"
+        gap = abs(fnd.get("gap") or 0) * 100
+        lines.append(
+            f"[{fnd.get('kind')}] {fnd.get('title')}: {fnd['rate'] * 100:.0f}% over {fnd['n']}g "
+            f"({direction}{gap:.0f}pp vs {fnd['base'] * 100:.0f}% without)"
+        )
+    return "\n".join(lines)
+
+
+def patterns(mode: str = "ranked", season: int | None = None) -> str:
+    """Session and habit patterns: time of day, session length/fatigue, win/loss streaks, and match duration."""
+    with _con() as con:
+        data = analysis_patterns.compute(con, _filter(mode, season))
+    cards = data.get("cards") or []
+    if not cards:
+        return "No pattern data available."
+    lines = []
+    for card in cards:
+        parts = [
+            f"{b['label']} {b['rate'] * 100:.0f}% ({b['n']}g)"
+            for b in (card.get("buckets") or [])
+            if b.get("n")
+        ]
+        if parts:
+            lines.append(f"{card['title']}: " + "; ".join(parts))
+    return "\n".join(lines) if lines else "No pattern data available."
+
+
+def seasons(mode: str = "ranked") -> str:
+    """Per-season breakdown: games, win rate, peak rank, ending rank, and most played hero."""
+    f = _filter(mode)
+    cond, args = f.cond()
+    with _con() as con:
+        rows = con.execute(
+            "SELECT m.season, COUNT(*) games, "
+            "SUM(CASE WHEN p.result='win' THEN 1 ELSE 0 END) wins, "
+            "SUM(CASE WHEN p.result IN ('win','loss') THEN 1 ELSE 0 END) decided, "
+            "MAX(p.new_level) peak_level "
+            f"FROM match_players p JOIN matches m USING(match_uid) WHERE p.is_self=1 AND m.season IS NOT NULL AND {cond} "
+            "GROUP BY m.season ORDER BY m.season DESC LIMIT 15",
+            args,
+        ).fetchall()
+        if not rows:
+            return "No season data found."
+        lines = []
+        for r in rows:
+            s_num = r["season"]
+            last = con.execute(
+                "SELECT p.new_level FROM match_players p JOIN matches m USING(match_uid) "
+                f"WHERE p.is_self=1 AND m.season=? AND {cond} ORDER BY m.played_at DESC LIMIT 1",
+                [s_num, *args],
+            ).fetchone()
+            top_h = con.execute(
+                "SELECT p.hero_id, COUNT(*) g FROM match_players p JOIN matches m USING(match_uid) "
+                f"WHERE p.is_self=1 AND m.season=? AND {cond} GROUP BY p.hero_id ORDER BY g DESC LIMIT 1",
+                [s_num, *args],
+            ).fetchone()
+            wr = f"{r['wins'] / r['decided'] * 100:.0f}%" if r["decided"] else "n/a"
+            peak = f", peak {names.tier_name(r['peak_level'])}" if r["peak_level"] else ""
+            end = f", end {names.tier_name(last['new_level'])}" if last and last["new_level"] else ""
+            hero_s = f", main {names.hero_name(top_h['hero_id'])} ({top_h['g']}g)" if top_h else ""
+            lines.append(f"{names.season_label(s_num)} (S{s_num}): {r['games']}g, {wr} WR{peak}{end}{hero_s}")
+    return "\n".join(lines)
+
+
+def matchups(hero: str = "", rel: str = "COUNTER", mode: str = "ranked") -> str:
+    """Hero matchup win rates from match graph: COUNTER (against enemy hero) or SYNERGY (with allied hero)."""
+    rel_clean = "SYNERGY" if rel.upper().startswith("SYN") else "COUNTER"
+    mode_id = MODES.get(mode, 2)
+    with _con() as con:
+        rows = con.execute(
+            "SELECT src, dst, n, wins FROM graph_edges WHERE rel=? AND mode_id=? AND n >= 5 ORDER BY n DESC",
+            [rel_clean, mode_id],
+        ).fetchall()
+    if hero:
+        needle = hero.lower()
+        rows = [r for r in rows if needle in names.hero_name(r["src"]).lower()]
+    if not rows:
+        return f"No {rel_clean.lower()} matchup data found."
+    if hero:
+        by_rate = sorted(rows, key=lambda r: (r["wins"] / r["n"], r["n"]))
+        worst = by_rate[:8]
+        best = list(reversed(by_rate[-8:]))
+        lines = [f"Toughest {rel_clean.lower()}s for {hero}:"]
+        lines += [f"  {names.hero_name(r['src'])} vs/with {names.hero_name(r['dst'])}: {r['wins']/r['n']*100:.0f}% ({r['n']}g)" for r in worst]
+        lines.append(f"Best {rel_clean.lower()}s for {hero}:")
+        lines += [f"  {names.hero_name(r['src'])} vs/with {names.hero_name(r['dst'])}: {r['wins']/r['n']*100:.0f}% ({r['n']}g)" for r in best]
+        return "\n".join(lines)
     return "\n".join(
-        f"{names.hero_name(h['hero_id'])}: {h['games']} games, {_pct(h)}"
-        + (f", KDA {h['kda']:.1f}" if h["kda"] is not None else "")
-        for h in rows[:10]
+        f"{names.hero_name(r['src'])} -> {names.hero_name(r['dst'])} ({rel_clean.lower()}): {r['wins']/r['n']*100:.0f}% ({r['n']}g)"
+        for r in rows[:20]
     )
 
 
-def maps(mode: str = "ranked") -> str:
-    """Win rate and games per map, most played first."""
+def bans(season: int | None = None, limit: int = 15) -> str:
+    """Most banned heroes in ranked lobbies."""
+    f = _filter("ranked", season)
+    cond, args = f.cond()
     with _con() as con:
-        rows = stats.maps(con, _filter(mode))
-    rows.sort(key=lambda m: m["games"], reverse=True)
-    return "\n".join(f"{names.map_name(m['map_id'])}: {m['games']} games, {_pct(m)}" for m in rows[:15])
+        total_row = con.execute(
+            f"SELECT COUNT(DISTINCT b.match_uid) n FROM ban_picks b JOIN matches m USING(match_uid) "
+            f"JOIN match_players p USING(match_uid) WHERE p.is_self=1 AND b.is_pick=0 AND {cond}",
+            args,
+        ).fetchone()
+        total_games = total_row["n"] if total_row else 0
+        if not total_games:
+            return "No ban data recorded for this filter."
+        rows = con.execute(
+            f"SELECT b.hero_id, COUNT(DISTINCT b.match_uid) banned_games "
+            f"FROM ban_picks b JOIN matches m USING(match_uid) JOIN match_players p USING(match_uid) "
+            f"WHERE p.is_self=1 AND b.is_pick=0 AND b.hero_id IS NOT NULL AND {cond} "
+            "GROUP BY b.hero_id ORDER BY banned_games DESC LIMIT ?",
+            [*args, max(1, min(limit, 30))],
+        ).fetchall()
+    lines = [f"Ban rates across {total_games} ranked matches with bans:"]
+    lines += [
+        f"{names.hero_name(r['hero_id'])}: banned in {r['banned_games']}g ({r['banned_games'] / total_games * 100:.0f}%)"
+        for r in rows
+    ]
+    return "\n".join(lines)
+
+
+def squad(mode: str = "ranked", min_games: int = 5) -> str:
+    """Win rate with regular teammates / stack partners."""
+    with _con() as con:
+        rows = stats.squad(con, _filter(mode), min_games=max(2, min_games))
+    if not rows:
+        return "No regular squad teammates found."
+    return "\n".join(
+        f"{r['player']}: {r['games']} games, {_pct(r)}" for r in rows[:15]
+    )
 
 
 TOOLS: dict[str, tuple[Callable[..., str], dict[str, Any]]] = {
-    "overview": (overview, {"mode": MODE_ARG}),
+    "overview": (overview, {"mode": MODE_ARG, "season": SEASON_ARG}),
     "recent_matches": (
         recent_matches,
-        {"count": {"type": "integer", "minimum": 1, "maximum": 30}, "mode": MODE_ARG},
+        {
+            "count": {"type": "integer", "minimum": 1, "maximum": 50},
+            "mode": MODE_ARG,
+            "season": SEASON_ARG,
+            "hero": {"type": "string", "description": "Optional hero name filter"},
+        },
     ),
-    "heroes": (heroes, {"name": {"type": "string"}, "mode": MODE_ARG}),
-    "maps": (maps, {"mode": MODE_ARG}),
+    "heroes": (heroes, {"name": {"type": "string"}, "mode": MODE_ARG, "season": SEASON_ARG}),
+    "maps": (maps, {"mode": MODE_ARG, "season": SEASON_ARG}),
+    "insights": (
+        insights,
+        {
+            "mode": MODE_ARG,
+            "season": SEASON_ARG,
+            "limit": {"type": "integer", "minimum": 1, "maximum": 25},
+        },
+    ),
+    "patterns": (patterns, {"mode": MODE_ARG, "season": SEASON_ARG}),
+    "seasons": (seasons, {"mode": MODE_ARG}),
+    "matchups": (
+        matchups,
+        {
+            "hero": {"type": "string", "description": "Hero name to inspect best/worst matchups for"},
+            "rel": {"type": "string", "enum": ["COUNTER", "SYNERGY"], "description": "COUNTER (enemy) or SYNERGY (ally)"},
+            "mode": MODE_ARG,
+        },
+    ),
+    "bans": (
+        bans,
+        {
+            "season": SEASON_ARG,
+            "limit": {"type": "integer", "minimum": 1, "maximum": 30},
+        },
+    ),
+    "squad": (
+        squad,
+        {
+            "mode": MODE_ARG,
+            "min_games": {"type": "integer", "minimum": 2, "maximum": 100},
+        },
+    ),
 }
 
 
