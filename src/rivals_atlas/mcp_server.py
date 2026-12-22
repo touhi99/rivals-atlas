@@ -178,7 +178,11 @@ def insights(mode: str = "ranked", season: int | None = None, limit: int = 12) -
     if not findings:
         return "No statistically significant insights found for this filter."
     base = data.get("base")
-    header = f"Baseline win rate: {base * 100:.0f}% over {data.get('total', 0)} decided games." if base is not None else ""
+    header = (
+        f"Baseline win rate: {base * 100:.0f}% over {data.get('total', 0)} decided games."
+        if base is not None
+        else ""
+    )
     lines = [header] if header else []
     for fnd in findings:
         direction = "+" if fnd.get("direction") == "up" else "-"
@@ -265,12 +269,18 @@ def matchups(hero: str = "", rel: str = "COUNTER", mode: str = "ranked") -> str:
         worst = by_rate[:8]
         best = list(reversed(by_rate[-8:]))
         lines = [f"Toughest {rel_clean.lower()}s for {hero}:"]
-        lines += [f"  {names.hero_name(r['src'])} vs/with {names.hero_name(r['dst'])}: {r['wins']/r['n']*100:.0f}% ({r['n']}g)" for r in worst]
+        lines += [
+            f"  {names.hero_name(r['src'])} vs/with {names.hero_name(r['dst'])}: {r['wins'] / r['n'] * 100:.0f}% ({r['n']}g)"
+            for r in worst
+        ]
         lines.append(f"Best {rel_clean.lower()}s for {hero}:")
-        lines += [f"  {names.hero_name(r['src'])} vs/with {names.hero_name(r['dst'])}: {r['wins']/r['n']*100:.0f}% ({r['n']}g)" for r in best]
+        lines += [
+            f"  {names.hero_name(r['src'])} vs/with {names.hero_name(r['dst'])}: {r['wins'] / r['n'] * 100:.0f}% ({r['n']}g)"
+            for r in best
+        ]
         return "\n".join(lines)
     return "\n".join(
-        f"{names.hero_name(r['src'])} -> {names.hero_name(r['dst'])} ({rel_clean.lower()}): {r['wins']/r['n']*100:.0f}% ({r['n']}g)"
+        f"{names.hero_name(r['src'])} -> {names.hero_name(r['dst'])} ({rel_clean.lower()}): {r['wins'] / r['n'] * 100:.0f}% ({r['n']}g)"
         for r in rows[:20]
     )
 
@@ -309,9 +319,7 @@ def squad(mode: str = "ranked", min_games: int = 5) -> str:
         rows = stats.squad(con, _filter(mode), min_games=max(2, min_games))
     if not rows:
         return "No regular squad teammates found."
-    return "\n".join(
-        f"{r['player']}: {r['games']} games, {_pct(r)}" for r in rows[:15]
-    )
+    return "\n".join(f"{r['player']}: {r['games']} games, {_pct(r)}" for r in rows[:15])
 
 
 TOOLS: dict[str, tuple[Callable[..., str], dict[str, Any]]] = {
@@ -341,7 +349,11 @@ TOOLS: dict[str, tuple[Callable[..., str], dict[str, Any]]] = {
         matchups,
         {
             "hero": {"type": "string", "description": "Hero name to inspect best/worst matchups for"},
-            "rel": {"type": "string", "enum": ["COUNTER", "SYNERGY"], "description": "COUNTER (enemy) or SYNERGY (ally)"},
+            "rel": {
+                "type": "string",
+                "enum": ["COUNTER", "SYNERGY"],
+                "description": "COUNTER (enemy) or SYNERGY (ally)",
+            },
             "mode": MODE_ARG,
         },
     ),
