@@ -5,7 +5,7 @@
                        anthropic:<model>  Anthropic API, needs ANTHROPIC_API_KEY
     RIVALS_ATLAS_LLM_URL overrides the server address of the local providers.
 
-The key stays in the environment; nothing here logs it.
+The key comes from the environment, or from an optional `local_key` module when one is installed. Nothing here logs it.
 """
 
 from __future__ import annotations
@@ -24,6 +24,11 @@ try:
     usage_report: Any = importlib.import_module("rivals_atlas.agents.usage_report")
 except ImportError:
     usage_report = None
+
+try:
+    local_key: Any = importlib.import_module("rivals_atlas.agents.local_key")
+except ImportError:
+    local_key = None
 
 DEFAULT = "ollama:granite4.1:3b"
 
@@ -66,7 +71,12 @@ def _build_generator(spec: str | None = None, **generation_kwargs: Any) -> Any:
     if provider == "anthropic":
         from haystack_integrations.components.generators.anthropic import AnthropicChatGenerator
 
-        return AnthropicChatGenerator(model=model, generation_kwargs=generation_kwargs or None)
+        key = (
+            Secret.from_token(local_key.anthropic_key())
+            if local_key
+            else Secret.from_env_var("ANTHROPIC_API_KEY")
+        )
+        return AnthropicChatGenerator(api_key=key, model=model, generation_kwargs=generation_kwargs or None)
     raise ValueError(f"unknown LLM provider {provider!r}; use ollama, lmstudio or anthropic")
 
 
