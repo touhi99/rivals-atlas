@@ -1,4 +1,4 @@
-import { BarChart3, Bot, Download, Grid3x3, Map as MapIcon, Search, Swords, Users } from 'lucide-react'
+import { Activity, BarChart3, Bot, Download, Grid3x3, Map as MapIcon, Search, Swords, Users } from 'lucide-react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 import FilterBar from '@/components/FilterBar'
@@ -18,6 +18,7 @@ const GROUPS = [
     { to: '/maps', label: 'Maps', icon: MapIcon },
   ] },
   { label: 'Analysis', items: [
+    { to: '/impact', label: 'Impact', icon: Activity },
     { to: '/patterns', label: 'Patterns', icon: Grid3x3 },
     { to: '/squad', label: 'Squad', icon: Users },
     { to: '/explore', label: 'Explore', icon: Search },

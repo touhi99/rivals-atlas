@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
 import sys
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+from rivals_atlas.analysis import impact as analysis_impact
 from rivals_atlas.analysis import insights as analysis_insights
 from rivals_atlas.analysis import patterns as analysis_patterns
 from rivals_atlas.analysis import stats
@@ -44,7 +49,7 @@ def _when(ts: float) -> str:
 def _own_rows(con: sqlite3.Connection, f: Filter, limit: int) -> list[sqlite3.Row]:
     cond, args = f.cond()
     return con.execute(
-        "SELECT m.played_at, m.mode_id, m.season, m.map_id, m.duration, p.hero_id, p.result, p.k, p.d, p.a, "
+        "SELECT p.match_uid, p.player_id, m.played_at, m.mode_id, m.season, m.map_id, m.duration, p.hero_id, p.result, p.k, p.d, p.a, "
         "p.damage, p.heal, p.taken, p.hit_rate, p.add_score, p.new_level, "
         "(m.mvp_id = p.player_id) mvp, (m.svp_id = p.player_id) svp "
         f"FROM match_players p JOIN matches m USING(match_uid) WHERE p.is_self=1 AND {cond} "
@@ -322,6 +327,203 @@ def squad(mode: str = "ranked", min_games: int = 5) -> str:
     return "\n".join(f"{r['player']}: {r['games']} games, {_pct(r)}" for r in rows[:15])
 
 
+_UPDATE_MODES = {"ranked": [2], "quick": [1], "both": [2, 1], "all": [2, 1]}
+_MODE_NAMES = {2: "ranked", 1: "quick"}
+
+
+def impact(mode: str = "ranked", season: int | None = None, hero: str = "", limit: int = 10) -> str:
+    """Role-weighted Impact Score (0-100, 50 = lobby/role average), team shares, carry-loss rate, and hidden-MMR SR asymmetry."""
+    f = _filter(mode, season)
+    if hero:
+        wanted = hero.lower().strip()
+        hid = next((int(k) for k, v in names._heroes().items() if wanted in v.lower()), None)
+        if hid is None:
+            return f"No hero matching '{hero}'."
+        f = Filter(mode=f.mode, season_from=f.season_from, season_to=f.season_to, hero=hid)
+    with _con() as con:
+        data = analysis_impact.summary(con, f)
+    if not data["games"] or not data["overall"]:
+        return "No matches with full lobby data for that filter."
+    ov = data["overall"]
+    lines = [
+        f"Impact ({mode}"
+        + (f", season {season}" if season is not None else "")
+        + f", {data['games']} games):",
+        f"Overall: {ov['score']}/100 (last 20: {ov['recent_score']}, wins: {ov['win_score']}, losses: {ov['loss_score']})",
+        f"Shares & pace: {ov['dmg_share']}% team dmg · {ov['heal_share']}% heal · {ov['blk_share']}% blk · {ov['kp']}% KP · {ov['d10']} deaths/10m · {ov['fh_conv']}% final-hit conv",
+        f"Carry losses (score >= 62): {ov['carry_losses']} ({ov['carry_loss_pct']}% of losses) · Quiet wins (score <= 42): {ov['quiet_wins']} ({ov['quiet_win_pct']}% of wins)",
+    ]
+    mmr = data["mmr"]
+    if mmr and mmr.get("sr_asymmetry") is not None:
+        sign = "+" if mmr["sr_asymmetry"] >= 0 else ""
+        rec_part = ""
+        if mmr.get("recent_sr_asymmetry") is not None:
+            rsign = "+" if mmr["recent_sr_asymmetry"] >= 0 else ""
+            rec_part = f" (last 20: +{mmr['recent_win_sr']} / {mmr['recent_loss_sr']} = {rsign}{mmr['recent_sr_asymmetry']})"
+        lines.append(
+            f"MMR proxy ({mmr['sr_games']} SR games): avg win +{mmr['avg_win_sr']} SR, avg loss {mmr['avg_loss_sr']} SR "
+            f"(net {sign}{mmr['sr_asymmetry']}){rec_part}"
+        )
+    if not hero and data["by_hero"]:
+        lines.append("By hero (top by games):")
+        for h in data["by_hero"][: max(1, min(int(limit), 20))]:
+            wr = round(100 * h["wins"] / h["games"]) if h["games"] else 0
+            lines.append(
+                f"- {h['hero']} ({h['role']}): {h['score']}/100 over {h['games']}g ({wr}% WR, {h['kp']}% KP, {h['d10']} d/10m)"
+            )
+    return "\n".join(lines)
+
+
+def _status_path() -> Path:
+    return config.data_dir() / "update_status.json"
+
+
+def _read_status() -> dict[str, Any] | None:
+    try:
+        raw = json.loads(_status_path().read_text())
+        return raw if isinstance(raw, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_status(data: dict[str, Any]) -> None:
+    path = _status_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _run_background_update(modes: list[int], limit: int | None) -> None:
+    from rivals_atlas import openssl_fix  # noqa: F401
+    from rivals_atlas.ingest import fetch
+
+    base = config.data_dir()
+    st = config.load_settings(base)
+    profile = str(st.get("profile_id") or "")
+    names_list = [_MODE_NAMES.get(m, str(m)) for m in modes]
+    state: dict[str, Any] = {
+        "pid": os.getpid(),
+        "state": "running",
+        "modes": names_list,
+        "current_mode": names_list[0] if names_list else "",
+        "stage": "starting",
+        "message": "Starting update…",
+        "started_at": time.time(),
+        "finished_at": None,
+        "results": [],
+        "error": "",
+    }
+    _write_status(state)
+    try:
+        for idx, mode_id in enumerate(modes):
+            label = _MODE_NAMES.get(mode_id, str(mode_id))
+            state["current_mode"] = label
+            state["stage"] = "fetching"
+            state["message"] = f"Fetching {label} matches…"
+            _write_status(state)
+
+            def _progress(p: dict[str, Any], _label: str = label) -> None:
+                state["current_mode"] = _label
+                state["stage"] = str(p.get("stage") or "fetching")
+                state["message"] = str(p.get("message") or "")
+                _write_status(state)
+
+            res = fetch.run(
+                profile,
+                mode_id,
+                base,
+                limit,
+                pace="gentle",
+                refresh=(idx == 0),
+                progress=_progress,
+            )
+            state["results"].append(f"{label}: {res}")
+            _write_status(state)
+        state["state"] = "done"
+        state["stage"] = "done"
+        state["message"] = "; ".join(state["results"]) or "Up to date."
+        state["finished_at"] = time.time()
+        _write_status(state)
+    except Exception as exc:  # noqa: BLE001 - background update must record any failure in status
+        state["state"] = "error"
+        state["stage"] = "error"
+        state["error"] = str(exc)
+        state["message"] = f"Stopped: {exc}"
+        state["finished_at"] = time.time()
+        _write_status(state)
+
+
+def update_data(mode: str = "ranked", limit: int | None = None) -> str:
+    """Start a background update of latest Rivals Atlas match history, hero meta, and new hero names/roles from rivalsmeta for ranked, quick, or both."""
+    chosen = _UPDATE_MODES.get(mode.lower().strip())
+    if not chosen:
+        return "Choose mode: ranked, quick, or both."
+    base = config.data_dir()
+    st = config.load_settings(base)
+    if not st.get("profile_id") or not st.get("consent_at"):
+        return "No saved Rivals Atlas profile or consent yet. Run `rivals-atlas fetch --profile <id> --yes` once first."
+    existing = _read_status()
+    if existing and existing.get("state") == "running" and _pid_alive(existing.get("pid")):
+        return (
+            f"An update is already running for {', '.join(existing.get('modes') or [])} "
+            f"({existing.get('current_mode', '')}: {existing.get('message', 'working')})."
+        )
+    cmd = [
+        sys.executable,
+        "-m",
+        "rivals_atlas.mcp_server",
+        "--bg-update",
+        ",".join(str(m) for m in chosen),
+    ]
+    if limit is not None and int(limit) > 0:
+        cmd += ["--limit", str(int(limit))]
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(base.parent),
+        env=os.environ.copy(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    label = "ranked and quick" if len(chosen) > 1 else _MODE_NAMES[chosen[0]]
+    return (
+        f"Started updating Rivals Atlas data in the background for {label} matches (PID {proc.pid}). "
+        "It will fetch new matches, sync any new hero names/roles, import them, and rebuild the graph; "
+        "ask for update_status to check progress."
+    )
+
+
+def update_status() -> str:
+    """Check whether a background Rivals Atlas data update is running, finished, or failed, with latest progress."""
+    st = _read_status()
+    if not st:
+        return "No background update has been run yet."
+    state = str(st.get("state") or "unknown")
+    modes = ", ".join(st.get("modes") or [])
+    if state == "running" and not _pid_alive(st.get("pid")):
+        state = "stopped"
+    if state == "running":
+        return f"Updating ({modes}) — {st.get('current_mode', '')}: {st.get('message', 'working')}."
+    if state == "done":
+        when = _when(st["finished_at"]) if st.get("finished_at") else "recently"
+        return f"Last update ({modes}) finished {when}: {st.get('message', 'done')}."
+    if state == "error":
+        return f"Last update ({modes}) stopped with an error: {st.get('error') or st.get('message', 'unknown error')}."
+    return f"Last update ({modes}) ended unexpectedly (last message: {st.get('message', 'none')})."
+
+
 TOOLS: dict[str, tuple[Callable[..., str], dict[str, Any]]] = {
     "overview": (overview, {"mode": MODE_ARG, "season": SEASON_ARG}),
     "recent_matches": (
@@ -371,6 +573,32 @@ TOOLS: dict[str, tuple[Callable[..., str], dict[str, Any]]] = {
             "min_games": {"type": "integer", "minimum": 2, "maximum": 100},
         },
     ),
+    "impact": (
+        impact,
+        {
+            "mode": MODE_ARG,
+            "season": SEASON_ARG,
+            "hero": {"type": "string", "description": "Optional hero name filter"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+        },
+    ),
+    "update_data": (
+        update_data,
+        {
+            "mode": {
+                "type": "string",
+                "enum": ["ranked", "quick", "both"],
+                "description": "Which match mode to fetch: ranked (default), quick, or both",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "Optional maximum number of new matches to fetch per mode",
+            },
+        },
+    ),
+    "update_status": (update_status, {}),
 }
 
 
@@ -431,6 +659,11 @@ def answer(request: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> None:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--bg-update":
+        modes = [int(x) for x in sys.argv[2].split(",") if x.strip().isdigit()]
+        limit = int(sys.argv[4]) if len(sys.argv) >= 5 and sys.argv[3] == "--limit" else None
+        _run_background_update(modes or [2], limit)
+        return
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -447,3 +680,7 @@ def main() -> None:
         if reply is not None:
             sys.stdout.write(json.dumps(reply) + "\n")
             sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

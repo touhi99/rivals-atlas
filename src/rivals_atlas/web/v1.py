@@ -195,3 +195,14 @@ def heroes(mode: int = 2, season: int | None = None, con: sqlite3.Connection = C
             for h in stats.heroes(con, f)
         ],
     }
+
+
+@router.get("/impact")
+def impact(
+    mode: int = 2, season: int | None = None, hero_id: int | None = None, con: sqlite3.Connection = Con
+) -> dict[str, Any]:
+    """Role-weighted Impact Score (0-100), team shares, carry/quiet rates, and hidden-MMR SR asymmetry."""
+    from rivals_atlas.analysis import impact as analysis_impact
+
+    f = Filter(mode=mode, season_from=season, season_to=season, hero=hero_id)
+    return {"mode_id": mode, "season": season, "hero_id": hero_id, **analysis_impact.summary(con, f)}

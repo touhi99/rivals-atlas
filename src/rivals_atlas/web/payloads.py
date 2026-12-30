@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 from rivals_atlas.agents import tools
 from rivals_atlas.analysis import explore as ex
+from rivals_atlas.analysis import impact as impact_analysis
 from rivals_atlas.analysis import insights, stats
 from rivals_atlas.analysis import patterns as pat
 from rivals_atlas.core import names, queries
@@ -402,3 +403,24 @@ def explore(con: sqlite3.Connection, query: Any, default_min: Any, stale: bool) 
         ]
         out["default_min"] = default_min(result["games"], "teammates")
     return out
+
+
+def impact(con: sqlite3.Connection, f: Filter) -> dict[str, Any]:
+    """Impact Score, team shares, and hidden-MMR proxy."""
+    data = impact_analysis.summary(con, f)
+    return {
+        "games": data["games"],
+        "overall": data["overall"],
+        "mmr": data["mmr"],
+        "bands": data.get("bands") or [],
+        "trend": data.get("trend") or [],
+        "by_hero": [{**h, "hero_info": hero(h["hero_id"])} for h in data["by_hero"]],
+        "recent": [
+            {
+                **r,
+                "when": datetime.fromtimestamp(r["played_at"], UTC).astimezone().strftime("%a %d %b %H:%M"),
+                "hero_info": hero(r["hero_id"]),
+            }
+            for r in data["recent"]
+        ],
+    }

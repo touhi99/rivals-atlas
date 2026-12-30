@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from rivals_atlas.core import db
+from rivals_atlas.core import db, names
 from rivals_atlas.graph import network as graph
 from rivals_atlas.graph import store as lbug_store
 from rivals_atlas.ingest import meta
@@ -229,15 +229,17 @@ def fetch_history(http: Http, profile: str, mode: int, raw: Path, progress: Prog
     out.mkdir(parents=True, exist_ok=True)
     migrate_history_names(out)
     uids: list[str] = []
+    matches_dir = raw / "matches"
     marker = raw / f"final_seasons_m{mode}.json"
     final: set[int] = set(json.loads(marker.read_text())) if marker.exists() else set()
     for done, season in enumerate(range(top, 0, -1), 1):
         skip = 0
         while True:
             f = out / f"m{mode}_s{season}_skip{skip}.json"
-            cached = json.loads(f.read_text()) if f.exists() and skip != 0 and season in final else None
+            cached = json.loads(f.read_text()) if f.exists() and season in final else None
             if isinstance(cached, list) and all(m.get("game_mode_id") == mode for m in cached):
                 page = cached
+                from_cache = True
             else:
                 page = http.json(
                     f"/api/player-match-history/{profile}",
@@ -248,7 +250,9 @@ def fetch_history(http: Http, profile: str, mode: int, raw: Path, progress: Prog
                 if any(m.get("game_mode_id") != mode for m in page):
                     raise FormatChanged("The mode filter was not honoured.")
                 f.write_text(json.dumps(page))
-            uids += [str(m["match_uid"]) for m in page if "match_uid" in m]
+                from_cache = False
+            page_uids = [str(m["match_uid"]) for m in page if "match_uid" in m]
+            uids += page_uids
             progress(
                 {
                     "stage": "history",
@@ -258,6 +262,13 @@ def fetch_history(http: Http, profile: str, mode: int, raw: Path, progress: Prog
                 }
             )
             if len(page) < PAGE:
+                break
+            if (
+                not from_cache
+                and season == top
+                and page_uids
+                and all((matches_dir / f"{u}.json").exists() for u in page_uids)
+            ):
                 break
             skip += PAGE
         if season < top:
@@ -281,12 +292,16 @@ def fetch_matches(http: Http, uids: list[str], raw: Path, limit: int | None, pro
     return len(todo)
 
 
-def fetch_meta(http: Http, base: Path, progress: Progress) -> bool:
-    """Read the hero meta (pick, win and ban rate per rank group, team-ups) unless it is less than a day old."""
-    if meta.fresh(base):
+def fetch_meta(http: Http, base: Path, progress: Progress, force: bool = False) -> bool:
+    """Read the hero meta (pick, win and ban rate per rank group, team-ups) and sync any new hero names/roles
+    from /characters unless the meta is less than a day old and all listed heroes are already known."""
+    if not force and meta.fresh(base) and not meta.has_unknown_heroes(base):
         return False
     progress({"stage": "meta", "done": 0, "total": 1, "message": "Reading the hero meta"})
     page = http.get("/characters").decode("utf-8", "replace")
+    found_heroes, found_roles = meta.parse_heroes(page)
+    if found_heroes:
+        names.save_heroes(base, found_heroes, found_roles)
     m = meta.BUILD.search(page)
     if not m:
         raise FormatChanged("The heroes page has an unknown shape.")
@@ -329,6 +344,16 @@ def run(
     progress({"stage": "import", "done": 0, "total": 1, "message": "Importing"})
     con = db.connect(base / "rivals.db")
     rep = import_folder(con, raw, None)
+    known = names.known_heroes(base)
+    db_ids = {str(r[0]) for r in con.execute("SELECT DISTINCT hero_id FROM match_players WHERE hero_id > 0")}
+    if db_ids - set(known):
+        try:
+            fetch_meta(http, base, progress, force=True)
+        except Blocked:
+            con.close()
+            raise
+        except FetchError as e:
+            meta_note = meta_note or str(e)
     graph.build(con)
     lbug_store.rebuild(con, base / lbug_store.GRAPH_FILE, meta.load(base))
     con.close()

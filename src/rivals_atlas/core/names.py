@@ -1,5 +1,6 @@
-"""Hero and map names. Heroes come from a checked-in seed (id to name). Maps have no source yet:
-the user can name them in <data dir>/maps.json, {"1245": "Name"}. Anything unknown shows its id."""
+"""Hero and map names. Heroes and roles start from checked-in seeds and merge any newer entries
+saved to <data dir>/heroes.json and <data dir>/roles.json during fetch. Maps merge <data dir>/maps.json.
+Anything unknown shows its id."""
 
 from __future__ import annotations
 
@@ -13,13 +14,26 @@ from rivals_atlas.core import config, queries
 SEED = Path(__file__).parent.parent / "seed"
 
 
-@lru_cache
+def known_heroes(base: Path | None = None) -> dict[str, str]:
+    """Seed hero names merged with <base>/heroes.json (defaults to config.data_dir())."""
+    f = (base or config.data_dir()) / "heroes.json"
+    return _merged_heroes(f, f.stat().st_mtime_ns if f.exists() else 0)
+
+
 def _heroes() -> dict[str, str]:
-    return json.loads((SEED / "heroes.json").read_text())
+    return known_heroes()
+
+
+@lru_cache(maxsize=4)
+def _merged_heroes(f: Path, stamp: int) -> dict[str, str]:
+    out = dict(_seed("heroes.json"))
+    if stamp:
+        out.update({str(k): str(v) for k, v in json.loads(f.read_text()).items() if v})
+    return out
 
 
 def hero_names() -> list[str]:
-    """English hero names from the seed list."""
+    """English hero names from the seed list and any synced overrides."""
     return sorted(set(_heroes().values()))
 
 
@@ -27,9 +41,63 @@ def map_names() -> list[str]:
     return sorted({v for v in _maps().values() if v})
 
 
-@lru_cache
+def known_roles(base: Path | None = None) -> dict[str, dict[str, str]]:
+    """Seed hero roles merged with <base>/roles.json (defaults to config.data_dir())."""
+    f = (base or config.data_dir()) / "roles.json"
+    return _merged_roles(f, f.stat().st_mtime_ns if f.exists() else 0)
+
+
 def _roles() -> dict[str, dict[str, str]]:
-    return json.loads((SEED / "roles.json").read_text())
+    return known_roles()
+
+
+@lru_cache(maxsize=4)
+def _merged_roles(f: Path, stamp: int) -> dict[str, dict[str, str]]:
+    out = dict(json.loads((SEED / "roles.json").read_text()))
+    if stamp:
+        out.update(
+            {str(k): v for k, v in json.loads(f.read_text()).items() if isinstance(v, dict) and v.get("role")}
+        )
+    return out
+
+
+def save_heroes(
+    base: Path,
+    heroes: dict[str, str],
+    roles: dict[str, dict[str, str]] | None = None,
+) -> int:
+    """Persist newly discovered hero names and roles to <base>/heroes.json and <base>/roles.json.
+    Returns the number of hero names added or updated relative to what is already known."""
+    hf = base / "heroes.json"
+    current = _merged_heroes(hf, hf.stat().st_mtime_ns if hf.exists() else 0)
+    added = sum(1 for k, v in heroes.items() if v and current.get(str(k)) != v)
+    if added:
+        merged = dict(current)
+        merged.update({str(k): str(v) for k, v in heroes.items() if v})
+        hf.parent.mkdir(parents=True, exist_ok=True)
+        hf.write_text(
+            json.dumps(
+                dict(sorted(merged.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)), indent=1
+            )
+            + "\n"
+        )
+    if roles:
+        rf = base / "roles.json"
+        current_roles = _merged_roles(rf, rf.stat().st_mtime_ns if rf.exists() else 0)
+        if any(v.get("role") and current_roles.get(str(k)) != v for k, v in roles.items()):
+            merged_roles = dict(current_roles)
+            merged_roles.update(
+                {str(k): v for k, v in roles.items() if isinstance(v, dict) and v.get("role")}
+            )
+            rf.parent.mkdir(parents=True, exist_ok=True)
+            rf.write_text(
+                json.dumps(
+                    dict(sorted(merged_roles.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)),
+                    indent=1,
+                )
+                + "\n"
+            )
+    return added
 
 
 @lru_cache

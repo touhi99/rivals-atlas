@@ -191,3 +191,30 @@ export type InsightsData = {
   stale: boolean
   job: { state: 'idle' | 'running' | 'done' | 'error'; error?: string; mode?: number }
 }
+
+export type ImpactData = {
+  games: number
+  overall: null | {
+    score: number | null; win_score: number | null; loss_score: number | null; recent_score: number | null
+    dmg_share: number | null; heal_share: number | null; blk_share: number | null
+    kp: number | null; fh_conv: number | null; d10: number
+    carry_losses: number; carry_loss_pct: number; quiet_wins: number; quiet_win_pct: number
+  }
+  mmr: null | {
+    avg_win_sr: number | null; avg_loss_sr: number | null; sr_asymmetry: number | null
+    recent_win_sr: number | null; recent_loss_sr: number | null; recent_sr_asymmetry: number | null
+    lobby_level_delta: number | null; sr_games: number
+  }
+  bands: { label: string; games: number; n: number; wins: number; rate: number | null; lo: number; hi: number; enough: boolean }[]
+  trend: { t: number; score: number; match: number; hero: string; result: string }[]
+  by_hero: {
+    hero_id: number; hero: string; role: string; hero_info: Hero
+    games: number; wins: number; score: number | null
+    dmg_share: number | null; heal_share: number | null; blk_share: number | null
+    kp: number | null; d10: number
+  }[]
+  recent: {
+    match_uid: string; when: string; hero_id: number; hero: string; role: string; hero_info: Hero
+    result: string; score: number; kp: number; d10: number
+  }[]
+}

@@ -8,6 +8,7 @@ import SquadPage from '@/pages/SquadPage'
 import DataPage from '@/pages/DataPage'
 import ExplorePage from '@/pages/ExplorePage'
 import AgentsPage from '@/pages/AgentsPage'
+import ImpactPage from '@/pages/ImpactPage'
 import MapsPage from '@/pages/MapsPage'
 
 export default function App() {
@@ -19,6 +20,7 @@ export default function App() {
         <Route path="/heroes/:id" element={<HeroDetailPage />} />
         <Route path="/maps" element={<MapsPage />} />
         <Route path="/patterns" element={<PatternsPage />} />
+        <Route path="/impact" element={<ImpactPage />} />
         <Route path="/squad" element={<SquadPage />} />
         <Route path="/data" element={<DataPage />} />
         <Route path="/explore" element={<ExplorePage />} />

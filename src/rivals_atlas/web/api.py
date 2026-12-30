@@ -116,6 +116,11 @@ def maps_json(f: Filter = Flt, con=Con):
     return payloads.maps(con, f)
 
 
+@app.get("/api/impact")
+def impact_json(f: Filter = Flt, con=Con):
+    return payloads.impact(con, f)
+
+
 def tier_ticks(pts: list[dict]) -> list[dict]:
     """One line per tier level, placed where the tracked player's own scores for that level start (10th percentile).
     The bands overlap a little near the bottom, so a fixed formula would misplace them."""
@@ -362,6 +367,7 @@ for _path in (
     "/heroes",
     "/heroes/{hero_id}",
     "/maps",
+    "/impact",
     "/patterns",
     "/squad",
     "/data",

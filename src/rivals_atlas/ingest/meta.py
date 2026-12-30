@@ -5,16 +5,24 @@ raw/meta.json."""
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import time
 from pathlib import Path
 from typing import Any
 
+from rivals_atlas.core import names
+
 MIN_TEAMUP = 200
 DAY = 86400
 _WRAPPERS = {"Reactive", "ShallowReactive", "Ref", "ShallowRef", "EmptyRef", "EmptyShallowRef", "NuxtError"}
 BUILD = re.compile(r'buildId:"([^"]+)"')
+_HERO_CELL = re.compile(r'<td class="col-hero">.*?</td>', re.DOTALL)
+_HERO_ID = re.compile(r"img_heroportrait_(\d+)0010_portrait\.png")
+_HERO_NAME = re.compile(r'<div class="name">([^<]+)</div>')
+_HERO_ALT = re.compile(r'alt="([^"]+)"[^>]*img_heroportrait_\d+0010_portrait\.png')
+_HERO_ROLE = re.compile(r'class="hero-class"[^>]*alt="(Vanguard|Duelist|Strategist)"')
 RANK_GROUPS = [
     "Bronze",
     "Silver",
@@ -157,6 +165,38 @@ def history(base: Path) -> list[dict[str, Any]]:
 def load(base: Path) -> dict[str, Any] | None:
     f = path(base)
     return json.loads(f.read_text()) if f.exists() else None
+
+
+def parse_heroes(page: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Extract hero id -> name and id -> {hero, role} from rivalsmeta's /characters HTML."""
+    heroes: dict[str, str] = {}
+    roles: dict[str, dict[str, str]] = {}
+    for cell in _HERO_CELL.findall(page):
+        m_id = _HERO_ID.search(cell)
+        if not m_id:
+            continue
+        hid = m_id.group(1)
+        m_name = _HERO_NAME.search(cell) or _HERO_ALT.search(cell)
+        if not m_name:
+            continue
+        name = html.unescape(m_name.group(1)).strip()
+        if not name:
+            continue
+        heroes[hid] = name
+        m_role = _HERO_ROLE.search(cell)
+        if m_role:
+            roles[hid] = {"hero": name, "role": m_role.group(1)}
+    return heroes, roles
+
+
+def has_unknown_heroes(base: Path) -> bool:
+    """True when the stored meta lists a hero id missing from known heroes or roles."""
+    m = load(base)
+    if not m:
+        return False
+    known = names.known_heroes(base)
+    known_r = names.known_roles(base)
+    return any(str(h["id"]) not in known or str(h["id"]) not in known_r for h in m.get("heroes") or [])
 
 
 def fresh(base: Path) -> bool:
