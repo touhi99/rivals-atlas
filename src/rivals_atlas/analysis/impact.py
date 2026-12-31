@@ -43,7 +43,6 @@ def _match_impact(
     scale = 600.0 / max(duration, MIN_DURATION)
     role = names.role_id(self_row["hero_id"])
 
-    # Compare against same-role peers in the lobby when at least 3 exist, otherwise the full lobby.
     peers = [r for r in lobby if names.role_id(r["hero_id"]) == role] if role else []
     pool = peers if len(peers) >= 3 else lobby
 
@@ -62,11 +61,11 @@ def _match_impact(
     z_ka = _z(ka10(self_row), [ka10(r) for r in pool])
     z_hit = _z(float(self_row["hit_rate"] or 0), [float(r["hit_rate"] or 0) for r in pool])
 
-    if role == 2:  # Duelist
+    if role == names.DUELIST:
         composite = 0.30 * z_fh + 0.25 * z_dmg + 0.20 * z_ka - 0.20 * z_d + 0.05 * z_hit
-    elif role == 3:  # Strategist
+    elif role == names.STRATEGIST:
         composite = 0.35 * z_heal + 0.25 * z_a - 0.25 * z_d + 0.15 * z_dmg
-    elif role == 1:  # Vanguard
+    elif role == names.VANGUARD:
         composite = 0.30 * z_blk + 0.25 * z_dmg + 0.20 * z_fh - 0.25 * z_d
     else:
         total_out = [rate10(r, "damage") + rate10(r, "heal") + 0.5 * rate10(r, "taken") for r in pool]
@@ -129,7 +128,6 @@ def summary(con: sqlite3.Connection, f: Filter, recent_n: int = 20) -> dict[str,
         return {"games": 0, "overall": None, "by_hero": [], "mmr": None, "recent": []}
 
     uids = [r["match_uid"] for r in own_rows]
-    # Fetch all 12-player rows for the filtered matches in chunks (SQLite variable limit safe).
     by_match: dict[str, list[sqlite3.Row]] = defaultdict(list)
     chunk = 500
     for i in range(0, len(uids), chunk):
@@ -198,7 +196,6 @@ def summary(con: sqlite3.Connection, f: Filter, recent_n: int = 20) -> dict[str,
         )
     by_hero.sort(key=lambda h: (-h["games"], -(h["score"] or 0)))
 
-    # Hidden MMR proxy from ranked SR win/loss asymmetry and lobby rank delta
     win_sr = [float(x["add_score"]) for x in wins if x["add_score"] is not None and x["add_score"] > 0]
     loss_sr = [float(x["add_score"]) for x in losses if x["add_score"] is not None and x["add_score"] < 0]
     recent_win_sr = [
@@ -232,7 +229,6 @@ def summary(con: sqlite3.Connection, f: Filter, recent_n: int = 20) -> dict[str,
             "sr_games": len(win_sr) + len(loss_sr),
         }
 
-    # Impact bands -> actual win rate (shows how strongly impact drives wins)
     band_defs = [
         ("Below avg (< 45)", lambda s: s < 45),
         ("Average (45–52)", lambda s: 45 <= s < 52),
@@ -246,7 +242,6 @@ def summary(con: sqlite3.Connection, f: Filter, recent_n: int = 20) -> dict[str,
         lo = sum(1 for x in sub if x["result"] == "loss")
         bands.append({"label": label, "games": len(sub), **stats.rate(w, lo)})
 
-    # Rolling 10-game impact trend (chronological, downsampled to <= 80 points)
     chron = list(reversed(scored))
     win_size = min(10, max(3, len(chron) // 10))
     raw_trend = []
