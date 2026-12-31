@@ -53,6 +53,16 @@ Reasons behind rules in the code that names alone do not explain. The overall fl
 - `COUNTER` edges are directed: the wins are hero `a`'s.
 - The side of the second hero in a graph lens is chosen by code from the relation name, not from request text.
 
+## Impact score
+
+- A player is compared with the players of the same role in the lobby when there are at least 3, the player included,
+  otherwise with the whole lobby.
+- The hidden rating is estimated from two signs: how rank points gained per win compare with points lost per loss, and
+  how the lobby's average rank compares with the player's.
+- The impact bands show the win rate at each score level.
+- The trend is a rolling average of up to 10 games, thinned to at most 80 points.
+- Match rows are read 500 matches at a time, since SQLite limits the variables in one statement.
+
 ## Database and graph file
 
 - The web app opens one SQLite connection per request and uses it one call at a time. FastAPI may run the dependency
