@@ -176,7 +176,8 @@ def player_label(con, player_id: str) -> str:
     return queries.player_alias(con, player_id) or player_id[:6]
 
 
-ROLES = {1: "Vanguard", 2: "Duelist", 3: "Strategist"}
+VANGUARD, DUELIST, STRATEGIST = 1, 2, 3
+ROLES = {VANGUARD: "Vanguard", DUELIST: "Duelist", STRATEGIST: "Strategist"}
 _ROLE_IDS = {name: i for i, name in ROLES.items()}
 
 
