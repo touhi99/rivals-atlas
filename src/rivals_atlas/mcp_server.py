@@ -25,7 +25,10 @@ LEGACY_VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
 MODERN_VERSION = "2026-07-28"
 INFO = {"name": "rivals-atlas", "version": "0.2.0"}
 MODE_ARG = {"type": "string", "enum": list(MODES), "description": "ranked (default), quick or all"}
-SEASON_ARG = {"type": "integer", "description": "Optional season number (e.g. 23); omit for all seasons"}
+SEASON_ARG = {
+    "type": "number",
+    "description": "Optional season as the game names it, such as 11 or 11.5; omit for all seasons",
+}
 
 
 def _con() -> sqlite3.Connection:
@@ -43,7 +46,7 @@ def _pct(row: dict[str, Any]) -> str:
 
 
 def _when(ts: float) -> str:
-    return datetime.fromtimestamp(ts, UTC).astimezone().strftime("%a %d %b %H:%M")
+    return datetime.fromtimestamp(ts, UTC).astimezone().strftime("%a %d %b %Y %H:%M")
 
 
 def _own_rows(con: sqlite3.Connection, f: Filter, limit: int) -> list[sqlite3.Row]:
@@ -218,8 +221,10 @@ def patterns(mode: str = "ranked", season: int | None = None) -> str:
     return "\n".join(lines) if lines else "No pattern data available."
 
 
-def seasons(mode: str = "ranked") -> str:
-    """Per-season breakdown: games, win rate, peak rank, ending rank, and most played hero."""
+SEASONS_SHOWN = 40
+
+
+def _season_rows(mode: str) -> list[dict[str, Any]]:
     f = _filter(mode)
     cond, args = f.cond()
     with _con() as con:
@@ -229,12 +234,10 @@ def seasons(mode: str = "ranked") -> str:
             "SUM(CASE WHEN p.result IN ('win','loss') THEN 1 ELSE 0 END) decided, "
             "MAX(p.new_level) peak_level "
             f"FROM match_players p JOIN matches m USING(match_uid) WHERE p.is_self=1 AND m.season IS NOT NULL AND {cond} "
-            "GROUP BY m.season ORDER BY m.season DESC LIMIT 15",
-            args,
+            "GROUP BY m.season ORDER BY m.season DESC LIMIT ?",
+            [*args, SEASONS_SHOWN],
         ).fetchall()
-        if not rows:
-            return "No season data found."
-        lines = []
+        out = []
         for r in rows:
             s_num = r["season"]
             last = con.execute(
@@ -247,12 +250,70 @@ def seasons(mode: str = "ranked") -> str:
                 f"WHERE p.is_self=1 AND m.season=? AND {cond} GROUP BY p.hero_id ORDER BY g DESC LIMIT 1",
                 [s_num, *args],
             ).fetchone()
-            wr = f"{r['wins'] / r['decided'] * 100:.0f}%" if r["decided"] else "n/a"
-            peak = f", peak {names.tier_name(r['peak_level'])}" if r["peak_level"] else ""
-            end = f", end {names.tier_name(last['new_level'])}" if last and last["new_level"] else ""
-            hero_s = f", main {names.hero_name(top_h['hero_id'])} ({top_h['g']}g)" if top_h else ""
-            lines.append(f"{names.season_label(s_num)} (S{s_num}): {r['games']}g, {wr} WR{peak}{end}{hero_s}")
-    return "\n".join(lines)
+            out.append(
+                {
+                    "season": names.season_label(s_num),
+                    "win_rate": round(r["wins"] / r["decided"] * 100) if r["decided"] else None,
+                    "games": r["games"],
+                    "peak": names.tier_name(r["peak_level"]) if r["peak_level"] else None,
+                    "end": names.tier_name(last["new_level"]) if last and last["new_level"] else None,
+                    "main_hero": names.hero_name(top_h["hero_id"]) if top_h else None,
+                    "main_hero_games": top_h["g"] if top_h else None,
+                }
+            )
+    return out
+
+
+def seasons(mode: str = "ranked") -> str:
+    """Per-season breakdown: games, win rate, peak rank, ending rank, and most played hero."""
+    lines = []
+    for r in _season_rows(mode):
+        wr = "n/a" if r["win_rate"] is None else f"{r['win_rate']}%"
+        peak = f", peak {r['peak']}" if r["peak"] else ""
+        end = f", end {r['end']}" if r["end"] else ""
+        hero_s = f", main {r['main_hero']} ({r['main_hero_games']}g)" if r["main_hero"] else ""
+        lines.append(f"{r['season']}: {r['games']}g, {wr} WR{peak}{end}{hero_s}")
+    return "\n".join(lines) or "No season data found."
+
+
+SEASON_DAYS = 35
+
+
+def _running_seasons() -> list[str]:
+    """The latest season while it can still be running, going by when its first match was played."""
+    with _con() as con:
+        row = con.execute(
+            "SELECT season, MIN(played_at) began FROM matches GROUP BY season ORDER BY season DESC"
+        ).fetchone()
+    return (
+        [names.season_label(row["season"])]
+        if row and time.time() - row["began"] < SEASON_DAYS * 86400
+        else []
+    )
+
+
+def _seasons_table(mode: str = "ranked") -> dict[str, Any] | None:
+    rows = _season_rows(mode)
+    if not rows:
+        return None
+    return {
+        "table": {
+            "title": "Seasons, all modes" if mode == "all" else f"{mode.capitalize()} seasons",
+            "item": "season",
+            "counts": ["season", "seasons"],
+            "newest": "first",
+            "unfinished": _running_seasons(),
+            "complete": len(rows) < SEASONS_SHOWN,
+            "rows": rows,
+            "labels": {
+                "win_rate": {"unit": "%", "best": "highest", "of": "games", "enough": 10},
+                "games": {"unit": ["game", "games"], "add": True},
+                "peak": {"name": "peak rank"},
+                "end": {"name": "final rank"},
+                "main_hero": {"name": "most played"},
+            },
+        }
+    }
 
 
 def matchups(hero: str = "", rel: str = "COUNTER", mode: str = "ranked") -> str:
@@ -347,7 +408,7 @@ def impact(mode: str = "ranked", season: int | None = None, hero: str = "", limi
     ov = data["overall"]
     lines = [
         f"Impact ({mode}"
-        + (f", season {season}" if season is not None else "")
+        + (f", {names.season_label(season)}" if season is not None else "")
         + f", {data['games']} games):",
         f"Overall: {ov['score']}/100 (last 20: {ov['recent_score']}, wins: {ov['win_score']}, losses: {ov['loss_score']})",
         f"Shares & pace: {ov['dmg_share']}% team dmg · {ov['heal_share']}% heal · {ov['blk_share']}% blk · {ov['kp']}% KP · {ov['d10']} deaths/10m · {ov['fh_conv']}% final-hit conv",
@@ -602,6 +663,9 @@ TOOLS: dict[str, tuple[Callable[..., str], dict[str, Any]]] = {
 }
 
 
+TABLES: dict[str, Callable[..., dict[str, Any] | None]] = {"seasons": _seasons_table}
+
+
 def _listing() -> list[dict[str, Any]]:
     return [
         {
@@ -614,14 +678,39 @@ def _listing() -> list[dict[str, Any]]:
     ]
 
 
+def _in_season(fn: Callable[..., str], args: dict[str, Any]) -> str:
+    asked = f"Season {float(args['season']):g}"
+    season = names.season_id(args["season"])
+    mode = args.get("mode", "ranked")
+    kind = "" if mode == "all" else f"{mode} "
+    with _con() as con:
+        played = season is not None and bool(_own_rows(con, _filter(mode, season), 1))
+        latest = _own_rows(con, _filter(mode), 1)
+    if played:
+        return f"{asked}, {kind}matches only.\n" + fn(**{**args, "season": season})
+    if not latest:
+        return f"No {kind}matches stored."
+    return (
+        f"No {kind}matches stored for {asked}. The latest {kind}match was "
+        f"{_when(latest[0]['played_at'])}, in {names.season_label(latest[0]['season'])}."
+    )
+
+
 def _call(params: dict[str, Any]) -> dict[str, Any]:
     fn, props = TOOLS[params["name"]]
     args = {k: v for k, v in (params.get("arguments") or {}).items() if k in props}
     try:
-        text, failed = fn(**args), False
+        text, failed = _in_season(fn, args) if args.get("season") is not None else fn(**args), False
+        table = TABLES[params["name"]](**args) if params["name"] in TABLES else None
     except (TypeError, ValueError, sqlite3.Error) as exc:
-        text, failed = f"The tool failed: {exc}", True
-    return {"content": [{"type": "text", "text": text}], "isError": failed, "resultType": "complete"}
+        text, failed, table = f"The tool failed: {exc}", True, None
+    labelled = {"structuredContent": table} if table else {}
+    return {
+        "content": [{"type": "text", "text": text}],
+        **labelled,
+        "isError": failed,
+        "resultType": "complete",
+    }
 
 
 def answer(request: dict[str, Any]) -> dict[str, Any] | None:

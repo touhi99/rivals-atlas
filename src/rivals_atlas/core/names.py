@@ -168,7 +168,16 @@ def tier_name(level: int | None) -> str:
 
 
 def season_label(season: int | None) -> str:
-    return _seed("seasons.json").get(str(season), f"Season {season}") if season is not None else "?"
+    """The season as the game numbers it. Stored ids go up by one each half season, from 2 for Season 1."""
+    return _seed("seasons.json").get(str(season), f"Season {season / 2:g}") if season is not None else "?"
+
+
+def season_id(number: float) -> int | None:
+    """The stored season id for a season as the game numbers it: 12 or 11.5."""
+    wanted = f"Season {float(number):g}"
+    known = next((int(key) for key, label in _seed("seasons.json").items() if label == wanted), None)
+    later = round(float(number) * 2)
+    return known or (later if later > 0 and season_label(later) == wanted else None)
 
 
 def player_label(con, player_id: str) -> str:
