@@ -15,7 +15,7 @@ A hobby project for analysing a player's Marvel Rivals matches. It fetches match
 
 ## Pages
 
-- **Overview**: rank journey by season, win rate, recent form, role split
+- **Overview**: rank journey by season, win rate, recent form, a win/loss calendar, role split
 - **Heroes**: win rate per hero next to the site's meta numbers
 - **Maps**: win rate by map, hero by map grid
 - **Patterns**: results by weekday, hour and session, activity calendar
