@@ -82,6 +82,8 @@ export type HeroDetail = {
   recent: { played_at: number; map: MapInfo | null; result: string; k: number; d: number; a: number; add_score: number | null }[]
 }
 
+export type Day = { day: string; games: number; wins: number; losses: number }
+
 export type OverviewData = {
   has_data: boolean
   total: Stat
@@ -96,6 +98,7 @@ export type OverviewData = {
   facts: { kind: string; label: string; value: string; sub: string; data: Record<string, number | string> }[]
   by_season: { season: number; label: string; wins: number; losses: number; rate: number | null }[]
   form: string[]
+  days: Day[]
   roles: { role: string; games: number }[]
 }
 
@@ -105,7 +108,7 @@ export type PatternsData = {
   n: number; mode_n: number; mode_label: string; min_n: number
   heat?: { days: string[]; blocks: string[]; cells: { d: number; b: number; games: number; n: number; wins: number; rate: number | null; lo: number; hi: number; enough: boolean }[] }
   sessions?: { t: number; games: { r: string; t: number }[] }[]
-  days?: { day: string; games: number; wins: number; losses: number }[]
+  days?: Day[]
 }
 
 export type SquadData = {

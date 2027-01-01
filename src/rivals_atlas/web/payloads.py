@@ -145,6 +145,15 @@ def maps(con: sqlite3.Connection, f: Filter) -> dict[str, Any]:
     }
 
 
+def daily(con: sqlite3.Connection, f: Filter) -> list[dict[str, Any]]:
+    """Results per calendar day over the last 26 weeks."""
+    since = int(time.time()) - 182 * 86400
+    return [
+        {"day": r["day"], "games": r["games"], "wins": r["wins"], "losses": r["losses"]}
+        for r in queries.daily_results(con, f, since)
+    ]
+
+
 def overview(con: sqlite3.Connection, f: Filter, d: dict[str, Any]) -> dict[str, Any]:
     """`d` is the page's own overview data (api.overview_data); this only reshapes it."""
     ov = stats.overview(con)
@@ -173,6 +182,7 @@ def overview(con: sqlite3.Connection, f: Filter, d: dict[str, Any]) -> dict[str,
     return {
         "by_season": by_season,
         "form": form,
+        "days": daily(con, f),
         "roles": [{"role": k, "games": v} for k, v in sorted(roles.items(), key=lambda x: -x[1])],
         "has_data": ov["n"] > 0,
         "total": stat({**d["tot"], "games": d["tot"]["games"], "kda": None}),
@@ -277,12 +287,12 @@ def hero_detail(con: sqlite3.Connection, f: Filter, hero_id: int, meta_ctx: dict
 def patterns(con: sqlite3.Connection, f: Filter) -> dict[str, Any]:
     d = pat.compute(con, f)
     mode_n = queries.match_count(con, f.mode)
-    since = int(time.time()) - 182 * 86400
-    days = [
-        {"day": r["day"], "games": r["games"], "wins": r["wins"], "losses": r["losses"]}
-        for r in queries.daily_results(con, f, since)
-    ]
-    return {**d, "days": days, "mode_n": mode_n, "mode_label": {**stats.MODES, 0: "all"}.get(f.mode, "")}
+    return {
+        **d,
+        "days": daily(con, f),
+        "mode_n": mode_n,
+        "mode_label": {**stats.MODES, 0: "all"}.get(f.mode, ""),
+    }
 
 
 MAX_PARTY = 5

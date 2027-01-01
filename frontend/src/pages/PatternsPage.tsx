@@ -1,5 +1,5 @@
 import { Sparkles } from 'lucide-react'
-import { useState } from 'react'
+import { HistoryStrip } from '@/components/Calendar'
 import { Panel, RangeRow, Spinner } from '@/components/bits'
 import Layout from '@/components/Layout'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -63,46 +63,6 @@ function Heat({ heat }: { heat: NonNullable<PatternsData['heat']> }) {
   )
 }
 
-function Calendar({ days }: { days: NonNullable<PatternsData['days']> }) {
-  const byDay = new Map(days.map((d) => [d.day, d]))
-  const [end] = useState(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d })
-  const start = new Date(end); start.setDate(start.getDate() - 7 * 26 + 1); start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
-  const weeks: { date: Date; key: string }[][] = []
-  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-    const i = Math.floor((d.getTime() - start.getTime()) / 86400000 / 7)
-    ;(weeks[i] ??= []).push({ date: new Date(d), key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` })
-  }
-  const max = Math.max(1, ...days.map((d) => d.games))
-  return (
-    <div className="overflow-x-auto">
-      <div className="flex gap-1">
-        <div className="flex flex-col gap-1 pr-1 pt-4 text-[10px] text-muted-foreground">{['Mon', '', 'Wed', '', 'Fri', '', 'Sun'].map((d, i) => <div key={i} className="h-4 leading-4">{d}</div>)}</div>
-        {weeks.map((w, wi) => (
-          <div key={wi} className="flex flex-col gap-1">
-            <div className="h-3 text-[10px] leading-3 text-muted-foreground">{w[0].date.getDate() <= 7 ? w[0].date.toLocaleDateString(undefined, { month: 'short' }) : ''}</div>
-            {w.map(({ date, key }) => {
-              const d = byDay.get(key)
-              const dev = d && d.wins + d.losses ? d.wins / (d.wins + d.losses) - 0.5 : 0
-              return (
-                <Tooltip key={key}>
-                  <TooltipTrigger className="size-4 rounded-[3px] bg-muted/40"
-                    style={d ? { background: `color-mix(in srgb, ${dev >= 0 ? '#10b981' : '#f97316'} ${20 + (d.games / max) * 65}%, transparent)` } : undefined} />
-                  <TooltipContent>{date.toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}: {d ? `${d.games} games · ${d.wins}W ${d.losses}L` : 'no games'}</TooltipContent>
-                </Tooltip>
-              )
-            })}
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center gap-3 text-[11px] text-muted-foreground">
-        <span className="flex items-center gap-1"><i className="size-3 rounded-[3px] bg-emerald-500/70" />more wins</span>
-        <span className="flex items-center gap-1"><i className="size-3 rounded-[3px] bg-orange-500/70" />more losses</span>
-        <span>stronger colour = more games that day</span>
-      </div>
-    </div>
-  )
-}
-
 function SessionRow({ s }: { s: NonNullable<PatternsData['sessions']>[number] }) {
   const w = s.games.filter((g) => g.r === 'w').length, l = s.games.filter((g) => g.r === 'l').length
   const start = new Date(s.t * 1000), end = new Date(s.games[s.games.length - 1].t * 1000)
@@ -138,7 +98,7 @@ export default function PatternsPage() {
             {clear.length ? <div className="grid gap-4 lg:grid-cols-2">{clear.map((c) => <PatternCard key={c.id} c={c} />)}</div>
               : <p className="text-sm text-muted-foreground">Nothing clearly differs from a coin flip in this selection.</p>}
           </Panel>
-          <Panel title="Activity" hint="every day of the last 26 weeks">{d.days && <Calendar days={d.days} />}</Panel>
+          <Panel title="Activity" hint="every day of the last 26 weeks">{d.days && <HistoryStrip days={d.days} weeks={26} />}</Panel>
           <div className="grid gap-6 xl:grid-cols-2">
             <Panel title="Games by weekday and time" hint="hover for the win rate range">{d.heat && <Heat heat={d.heat} />}</Panel>
             <Panel title="Latest sessions" hint="a gap of 1h30 starts a new session · ● win · ○ loss">
